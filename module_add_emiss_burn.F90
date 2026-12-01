@@ -11,7 +11,7 @@ CONTAINS
                            chem,num_chem,julday,gmt,xlat,xlong,     &
                            fire_end_hr, peak_hr,time_int,           &
                            coef_bb_dc, fire_hist, hwp, hwp_prevd,   &
-                           swdown,ebb_dcycle, ebu, num_e_bb_in,     &
+                           swdown,ebb_dcycle, EBB, ebu, num_e_bb_in,     & !JR added EBB
                            num_bb_pt,myrank,bb_pt_rank,bb_pt_local_cell_idx, &
                            fire_type, q_vap, add_fire_moist_flux,   &
                            do_mpas_sna,                             &
@@ -61,6 +61,7 @@ CONTAINS
    real(RKIND), INTENT(IN) ::  time_int, pi, ebb_min       ! RAR: time in seconds since start of simulation
    INTEGER, DIMENSION(ims:ime,jms:jme), INTENT(IN) :: fire_type
    integer, INTENT(IN) ::  ebb_dcycle     ! RAR: this is going to be namelist dependent, ebb_dcycle=means
+   integer, INTENT(IN) :: EBB  !JR added
    real(RKIND), DIMENSION(ims:ime,jms:jme), INTENT(INOUT) :: fire_hist
 !   real, DIMENSION(ims:ime,kms:kme,jms:jme), INTENT(OUT) ::  aod3d
 !>--local
@@ -76,12 +77,6 @@ CONTAINS
    INTEGER, PARAMETER :: kfire_max=51    ! max vertical level for BB plume rise
    real(RKIND), PARAMETER :: ef_h2o=324.22  ! Emission factor for water vapor ! TODO, REFERENCE
    real(RKIND), PARAMETER :: sc_me= 4.0, ab_me=0.5     ! m2/g, scattering and absorption efficiency for smoke
-   real(RKIND), PARAMETER :: frac_bb_no3 = 0.03_RKIND
-   real(RKIND), PARAMETER :: frac_bb_so4 = 0.01_RKIND
-   real(RKIND), PARAMETER :: frac_bb_nh4 = 0.03_RKIND
-   real(RKIND), PARAMETER :: frac_bb_smoke =               &
-                             1._RKIND - frac_bb_no3 -       &
-                             frac_bb_so4 - frac_bb_nh4
 
 ! For Gaussian diurnal cycle
 
@@ -104,59 +99,35 @@ CONTAINS
         ! Final check in case the cell wasn't actually on any rank
         if ( i .le. 0 .or. i .gt. ite ) cycle
 
-       do k=kts,kfire_max
+       !JR st -> per Minsu code
+       !do k=kts,kfire_max
+       do k=kts,min(kte,kfire_max)
+       !JR ends 
           if (ebu(ii,k,index_e_bb_in_smoke_fine)<ebb_min) cycle
-
-           if (ebb_dcycle==1 .or. ebb_dcycle==-1) then
+           !JR st
+           !if (ebb_dcycle==1 .or. ebb_dcycle==-1) then
+           if (ebb_dcycle == 1 .or. (ebb_dcycle == -1 .and. EBB == 1)) then
             conv= dtstep/(rho_phy(i,k,j)* dz8w(i,k,j))
-            conv_gas = dtstep * 0.02897 / (rho_phy(i,k,j)* dz8w(i,k,j))
-           elseif (ebb_dcycle==2) then
+            ! Now unit match with anthro gas phase
+            ! mol/mol to ppmv
+            ! Minsu Choi
+            conv_gas = 1.e6_RKIND * dtstep * 0.02897 / (rho_phy(i,k,j)* dz8w(i,k,j))
+           !JR st 
+           !elseif (ebb_dcycle==2) then
+           elseif (ebb_dcycle == -1 .and. (EBB == 2 .or. EBB == 3)) then
+           !JR ends        
             conv= coef_bb_dc(i,j)*dtstep/(rho_phy(i,k,j)* dz8w(i,k,j))
-            conv_gas = coef_bb_dc(i,j)* dtstep * 0.02897 / (rho_phy(i,k,j)* dz8w(i,k,j))
+            conv_gas = coef_bb_dc(i,j)* 1.e6_RKIND * dtstep * 0.02897 / (rho_phy(i,k,j)* dz8w(i,k,j))
            endif
 
            conv = conv*sc_factor
            conv_gas = conv_gas*sc_factor
 
            dm_smoke_fine = conv*ebu(ii,k,index_e_bb_in_smoke_fine)
-
-           if (do_bb_sna_speciation) then
-              chem(i,k,j,p_smoke_fine) =                       &
-                   chem(i,k,j,p_smoke_fine) +                   &
-                   frac_bb_smoke*dm_smoke_fine
-
-              chem(i,k,j,p_no3_a_fine) =                       &
-                   chem(i,k,j,p_no3_a_fine) +                   &
-                   frac_bb_no3*dm_smoke_fine
-
-              chem(i,k,j,p_so4_a_fine) =                       &
-                   chem(i,k,j,p_so4_a_fine) +                   &
-                   frac_bb_so4*dm_smoke_fine
-
-              chem(i,k,j,p_nh4_a_fine) =                       &
-                   chem(i,k,j,p_nh4_a_fine) +                   &
-                   frac_bb_nh4*dm_smoke_fine
-
-              chem(i,k,j,p_no3_a_fine) =                       &
-                   MIN(MAX(chem(i,k,j,p_no3_a_fine),epsilc),    &
-                       5.e+3_RKIND)
-              chem(i,k,j,p_so4_a_fine) =                       &
-                   MIN(MAX(chem(i,k,j,p_so4_a_fine),epsilc),    &
-                       5.e+3_RKIND)
-              chem(i,k,j,p_nh4_a_fine) =                       &
-                   MIN(MAX(chem(i,k,j,p_nh4_a_fine),epsilc),    &
-                       5.e+3_RKIND)
-           else
-              chem(i,k,j,p_smoke_fine) =                       &
-                   chem(i,k,j,p_smoke_fine) + dm_smoke_fine
-           endif
+           chem(i,k,j,p_smoke_fine) = chem(i,k,j,p_smoke_fine) + dm_smoke_fine
 
            chem(i,k,j,p_smoke_fine) = MIN(MAX(chem(i,k,j,p_smoke_fine),epsilc),5.e+3_RKIND)
 
-!           aod3d(i,k,j)= 1.e-6* ext2* chem(i,k,j,p_smoke_fine)*rho_phy(i,k,j)*dz8w(i,k,j)
-
-          ! Update AOD for each species?
-          !
           ! ultrafine smoke
            if (p_smoke_ultrafine > 0) then
               dm_smoke_ultrafine = conv*ebu(ii,k,index_e_bb_in_smoke_ultrafine)

@@ -159,8 +159,8 @@ check_pl:  IF (do_plumerise) THEN    ! if the namelist option is set for plumeri
                  k_min(i,j) = 1
                  k_max(i,j) = 2
 
-               if(errflg/=0) return
                end select
+               if(errflg/=0) return
 
                kp1= k_min(i,j)
                kp2= k_max(i,j)   
@@ -189,10 +189,11 @@ check_pl:  IF (do_plumerise) THEN    ! if the namelist option is set for plumeri
                ! RAR: emission distribution
                dz_plume= z_at_w(i,kp2,j) - z_at_w(i,kp1,j)
                do nv=1,num_e_bb_in
-               do k=kp1,kp2-1
-                     ebu(ii,k,nv)=flam_frac(i,j)*ebu_in(ii,kts,nv)*(z_at_w(i,k+1,j)-z_at_w(i,k,j))/dz_plume
-               enddo
-               ebu(ii,kts,nv)= (1._RKIND - flam_frac(i,j))* ebu_in(ii,kts,nv)
+                 do k=kp1,kp2-1
+                   ebu(ii,k,nv)=flam_frac(i,j)*ebu_in(ii,kts,nv)*(z_at_w(i,k+1,j)-z_at_w(i,k,j))/dz_plume
+                 enddo
+!               ebu(ii,kts,nv)= (1._RKIND - flam_frac(i,j))* ebu_in(ii,kts,nv)
+                 ebu(ii,kts,nv) = ebu(ii,kts,nv) + (1._RKIND - flam_frac(i,j))*ebu_in(ii,kts,nv)
                enddo
 
                ! For output diagnostic

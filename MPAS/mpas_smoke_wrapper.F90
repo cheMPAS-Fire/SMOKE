@@ -11,7 +11,7 @@ module mpas_smoke_wrapper
    use mpas_smoke_config
    use mpas_smoke_init 
    use module_plumerise,      only : ebu_driver
-   use module_fire_emissions
+   use module_fire_emissions  
    use module_anthro_emissions
    use module_add_emiss_burn, only : add_emis_burn
    use dep_dry_simple_mod,    only : dry_dep_driver_simple
@@ -122,7 +122,7 @@ contains
            do_mpas_sna           , do_mpas_soa           , do_mpas_methane       ,           &
            do_mpas_hab           , do_mpas_carbon_aero   ,                                   &
            do_mpas_rwc           , do_mpas_anthro_pt     ,                                   &
-           calc_bb_emis_online   , bb_beta               ,                                   &
+           calc_bb_emis_online   , bb_beta               , EBB                  ,            & !JR added EBB
            hwp_method            , hwp_alpha             , wetdep_ls_opt        ,            &
            wetdep_ls_alpha       , plumerise_opt         , plume_wind_eff       ,            &
            plume_alpha           , bb_emis_scale_factor, ebb_dcycle             ,            &
@@ -257,6 +257,8 @@ contains
     real(RKIND),intent(inout), dimension(ims:ime, kms:kme, jms:jme),optional           :: qv
     real(RKIND),intent(in), dimension(ims:ime,1:nsoil, jms:jme)   ,optional            :: smois, tslb
     real(RKIND),intent(in), dimension(ims:ime,1:nlcat, jms:jme)  ,optional             :: landusef
+! Minsu Choi, For inline bb emission with plume rise    
+    real(RKIND), dimension(1:num_bb_pt,1:kfire,num_e_bb_in) :: ebu_plume_in
 ! Chemistry indexes into MPAS scalar array
     integer, intent(in),optional :: &
                            index_smoke_ultrafine, index_smoke_fine, index_smoke_coarse,&
@@ -367,6 +369,9 @@ contains
      logical,intent(in)               :: config_ultrafine, config_coarse
      logical,intent(in)               :: do_mpas_anthro_pt
      logical,intent(in)               :: calc_bb_emis_online
+!JR sts
+     integer, intent(in)              :: EBB
+!JR ends     
      integer,intent(in)               :: hwp_method
      real(RKIND),intent(in)           :: hwp_alpha
      integer,intent(in)               :: wetdep_ls_opt
@@ -420,6 +425,13 @@ contains
 !>- plume variables
     ! -- buffers
     real(RKIND), dimension(1:num_bb_pt, kms:kme, num_e_bb_in) :: ebu
+    real(RKIND), dimension(ims:ime, jms:jme) :: EFs_map_work, fmc_dummy !JR added
+    real(RKIND), dimension(ims:ime, jms:jme, num_fire_gas) :: gas_EFs_map_work
+    integer, dimension(num_fire_gas) :: gas_ebu_index
+    !JR st debug
+    real(RKIND) :: jr_fine_max, jr_coarse_max
+    !JR ends
+   
     real(RKIND), dimension(ims:ime, jms:jme)          :: flam_frac,                               &
                                                          fire_hist, peak_hr,                      &
                                                          hwp_day_avg,                             &
@@ -554,7 +566,7 @@ contains
     !>- get ready for chemistry run
     call mpas_smoke_prep(                                                   &
         do_mpas_smoke,                                                      &
-        ktau, nlcat,cp,ebb_dcycle,ebb_min,                                  &
+        ktau, nlcat,cp,ebb_dcycle,EBB,ebb_min,                              & !JR added EBB
         xland,xlat,xlong,ivgtyp,isltyp,landusef,                            & ! JLS TODO LANDUSEF /= VEGFRA?
         snowh,u10,v10,wind10m,t2m,dpt2m,mavail,hwp,hwp_day_avg,             &
         hwp_method, totprcp_prev24, swdown, hpbl2d, curr_secs,               & ! SRB: added for HWP calcs 
@@ -613,34 +625,102 @@ contains
         
    if ( do_mpas_smoke ) then
 ! Are we calculating emissions online?
-      if ( calc_bb_emis_online ) then
+      !JR st
+      !if ( calc_bb_emis_online ) then
+      ! Always initialize sparse BB emissions workspace
+      ebu = 0.0_RKIND 
+      if (EBB == 0 .or. ebb_dcycle == 0) then
+         ebu = 0.0_RKIND
+      elseif (EBB == 2 .or. EBB == 3 .or. (EBB == 1 .and. calc_bb_emis_online)) then      
          call mpas_log_write( ' Calling module wildfire smoke emissions ')
+         ebu = 0.0_RKIND
+         fmc_dummy = 0.0_RKIND
            ! Calculate the wildfire emission factors
-             call compute_emission_factors( EFs_map, landusef, bb_beta,                       &
-                                            eco_id, efs_smold, efs_flam, efs_rsmold,         &
-                                            fmc_avg, mavail,                                 &
-                                            nlcat, dt, gmt,                                  &
-                                            ids, ide, jds, jde, kds, kde,                    &
-                                            ims, ime, jms, jme, kms, kme,                    &
-                                            its, ite, jts, jte, kts, kte)
-         !TODO, JR replace by dynamic EFs 
-         if ( ebb_dcycle .eq. 2 ) then
-           call calculate_smoke_emissions(   dt, julday, nlcat, EFs_map, fre_avg,            &
-                                             ebb_dcycle, area, nblocks, ktau,                &
-                                             bb_input_prevh,ebu,num_e_bb_in,                 &
-                                             num_bb_pt,                                      &
-                                             myrank,bb_pt_rank,bb_pt_local_cell_idx,         &
-                                             ids, ide, jds, jde, kds, kde,                   &
-                                             ims, ime, jms, jme, kms, kme,                   &
-                                             its, ite, jts, jte, kts, kte)
+           !JR st -> added: EBB legacy retro and persistence
+           if (EBB == 1) then
+             call compute_emission_factors( &
+                  EFs_map_work, landusef, bb_beta, &
+                  eco_id, efs_smold, efs_flam, efs_rsmold, &
+                  fmc_dummy, mavail, &
+                  .false., nlcat, dt, gmt, xlong, &
+                  ids,ide,jds,jde,kds,kde, &
+                  ims,ime,jms,jme,kms,kme, &
+                  its,ite,jts,jte,kts,kte)    
+           else if (EBB == 2) then
+           ! Release: diurnal EF option deliberately inactive
+             call compute_emission_factors( &
+                  EFs_map_work, landusef, bb_beta, &
+                  eco_id, efs_smold, efs_flam, efs_rsmold, &
+                  fmc_dummy, mavail, &
+                  .false., nlcat, dt, gmt, xlong, &
+                  ids,ide,jds,jde,kds,kde, &
+                  ims,ime,jms,jme,kms,kme, &
+                  its,ite,jts,jte,kts,kte)
+           
+            else if (EBB == 3) then
+             
+             write(*,*) 'ERROR: EBB=3 is reserved and not implemented'
+             stop 1
+            endif   
+         ! Map each inline gas to its own emission slot.
+         gas_ebu_index(id_co)  = index_e_bb_in_co
+         gas_ebu_index(id_ch4) = index_e_bb_in_ch4
+         gas_ebu_index(id_nox) = index_e_bb_in_nox
+         gas_ebu_index(id_nh3) = index_e_bb_in_nh3
+         gas_ebu_index(id_so2) = index_e_bb_in_so2
+
+         call compute_gas_emission_factors( &
+              gas_EFs_map_work, landusef, bb_beta, eco_id, nlcat, &
+              ids,ide,jds,jde,kds,kde, &
+              ims,ime,jms,jme,kms,kme, &
+              its,ite,jts,jte,kts,kte)
+
+         if (ebb_dcycle == -1 .and. (EBB == 2 .or. EBB == 3)) then
+         !JR ends        
+           call calculate_smoke_emissions( &
+                 dt, julday, nlcat, EFs_map_work, fre_avg, &
+                ebb_dcycle, EBB, area, nblocks, ktau,      & !JR added EBB
+                bb_input_prevh,ebu,num_e_bb_in,            &
+                index_e_bb_in_smoke_fine,num_bb_pt,        &
+                myrank,bb_pt_rank,bb_pt_local_cell_idx,    &
+                ids, ide, jds, jde, kds, kde,              &
+                ims, ime, jms, jme, kms, kme,              &
+                its, ite, jts, jte, kts, kte)
+
+           call calculate_gas_emissions( &
+                dt, gas_EFs_map_work, fre_avg,             &
+                ebb_dcycle, EBB, area, nblocks, ktau,      &
+                bb_input_prevh, ebu, num_e_bb_in,          &
+                gas_ebu_index, num_bb_pt,                  &
+                myrank, bb_pt_rank, bb_pt_local_cell_idx,  &
+                ids,ide,jds,jde,kds,kde,                   &
+                ims,ime,jms,jme,kms,kme,                   &
+                its,ite,jts,jte,kts,kte)
+            
          else
-           call calculate_smoke_emissions(   dt, julday, nlcat, EFs_map, fre_in,             &
-                                             ebb_dcycle, area, 1, ktau,                      &
-                                             1,ebu,num_e_bb_in,num_bb_pt,                    &
-                                             myrank,bb_pt_rank,bb_pt_local_cell_idx,         &
-                                             ids, ide, jds, jde, kds, kde,                   &
-                                             ims, ime, jms, jme, kms, kme,                   &
-                                             its, ite, jts, jte, kts, kte)
+           ! Used by --> EBB1 + calc_bb_emis_online=.true.
+           ! EBB2 + ebb_dcycle=1
+           ! Convert the current EBB1 hourly FRE field into a surface
+           ! smoke_fine emission flux with units of ug m-2 s-1.      
+           call calculate_smoke_emissions(  &
+                   dt, julday, nlcat, EFs_map_work, fre_in,     &
+                   ebb_dcycle, EBB, area, 1, ktau,              & !JR added EBB
+                   1,ebu,num_e_bb_in,index_e_bb_in_smoke_fine,  &
+                   num_bb_pt,                                   & 
+                   myrank,bb_pt_rank,bb_pt_local_cell_idx,      &
+                   ids, ide, jds, jde, kds, kde,                &
+                   ims, ime, jms, jme, kms, kme,                &
+                   its, ite, jts, jte, kts, kte)
+
+           call calculate_gas_emissions( &
+                dt, gas_EFs_map_work, fre_in,             &
+                ebb_dcycle, EBB, area, 1, ktau,           &
+                1, ebu, num_e_bb_in,                      &
+                gas_ebu_index, num_bb_pt,                 &
+                myrank, bb_pt_rank, bb_pt_local_cell_idx, &
+                ids,ide,jds,jde,kds,kde,                  &
+                ims,ime,jms,jme,kms,kme,                  &
+                its,ite,jts,jte,kts,kte)
 
          endif
       else ! i
@@ -649,6 +729,7 @@ contains
            if (myrank /= bb_pt_rank(ii)) cycle
            do nv=1,num_e_bb_in
               ebu(ii,kts,nv)= e_bb_in(ii,kts,nv)
+              
              do k=kts+1,kte
               ebu(ii,k,nv)= 0._RKIND
              enddo
@@ -682,8 +763,11 @@ contains
      if (myrank /= bb_pt_rank(ii)) cycle
      ! Otherwise the index is just the local index
      i = bb_pt_local_cell_idx(ii)
+     !JR st
+     if (i <= 0 .or. i > ite) cycle
      ! Final check in case the cell wasn't actually on any rank
-     if ( i .le. 0 .or. i .gt. ite ) cycle
+     !if ( i .le. 0 .or. i .gt. ite ) cycle
+     !JR end
        if ( coef_bb_dc(i,j)*frp_in(ii) .ge. 1.E7_RKIND ) then
           hfx_bb(i,j)           = min(max(0._RKIND,0.88_RKIND * coef_bb_dc(i,j)*frp_in(ii) / &
                                   0.55_RKIND / area(i,j)) ,5000._RKIND) ! W m-2 [0 - 10,000]
@@ -714,24 +798,6 @@ contains
      enddo
     endif
 
-    if ( ebb_dcycle .eq. 2 ) then
-       call  diurnal_cycle (  dt,dz8w,rho_phy,pi,ebb_min,              &
-                              chem,num_chem,julday,gmt,xlat,xlong,     &
-                              fire_end_hr,peak_hr,curr_secs,coef_bb_dc,&
-                              fire_hist,hwp,hwp_avg,hwp_day_avg,       &  !I think fire_hist replaced sc_factor
-                              landusef, eco_id, nblocks,                &
-                              lu_nofire, lu_qfire, lu_sfire,           &
-                              swdown,ebb_dcycle,                       &
-                              ebu,num_e_bb_in,num_bb_pt,               &
-                              myrank,bb_pt_rank,bb_pt_local_cell_idx,  &
-                              index_e_bb_in_smoke_fine,                &
-                              fire_type, qv, add_fire_moist_flux,      &
-                              bb_qv_scale_factor, hwp_alpha,           &
-                              ids,ide, jds,jde, kds,kde,               &
-                              ims,ime, jms,jme, kms,kme,               &
-                              its,ite, jts,jte, kts,kte                )
-    endif
-
     ! Apply the diurnal cycle coefficient to frp_out ()
     j = 1
     do ii = 1, num_bb_pt
@@ -758,6 +824,17 @@ contains
     ! compute wild-fire plumes
     if  (do_timing) call mpas_timer_start('ebu_driver')
     if (call_plume) then
+       ebu_plume_in = 0._RKIND
+       if (present(e_bb_in)) ebu_plume_in = e_bb_in
+
+       if (ebb_dcycle /= 0 .and. (EBB == 2 .or. EBB == 3 .or. &
+         (EBB == 1 .and. calc_bb_emis_online))) then
+         do nv = 1, num_e_bb_in
+           if (nv == index_e_bb_in_smoke_fine .or. any(gas_ebu_index == nv)) then
+             ebu_plume_in(:,1,nv) = ebu(:,kts,nv)
+           endif
+         enddo
+       endif            
       call mpas_log_write( ' Calling ebu_driver')
       call ebu_driver (                                               &
                  flam_frac,kfire,                                     &
@@ -771,17 +848,21 @@ contains
                  xlat, xlong, uspdavg2d, hpbl2d, plume_alpha,         &
                  frp_min, frp_wthreshold,                             &
                  zpbl_threshold, uspd_threshold,                      &
-                 e_bb_in, ebu, num_e_bb_in,num_bb_pt,                 &
+                 ebu_plume_in, ebu, num_e_bb_in,num_bb_pt,            &
                  myrank,bb_pt_rank,bb_pt_local_cell_idx,              &
                  ids,ide, jds,jde, kds,kde,                           &
                  ims,ime, jms,jme, kms,kme,                           &
                  its,ite, jts,jte, kts,kte, errmsg, errflg )
+      
       if(errflg/=0) return
     end if
     if  (do_timing) call mpas_timer_stop('ebu_driver')
 
     ! -- add biomass burning emissions at every timestep
-    if (addsmoke_flag == 1) then
+    !JR st -> no fire = EBB 0/ebb_dcycle 0
+    !if (addsmoke_flag == 1) then
+    if (addsmoke_flag == 1 .and. EBB /= 0 .and. ebb_dcycle /= 0) then
+    !JR ends        
     if  (do_timing) call mpas_timer_start('add_emiss_burn')
      call mpas_log_write( ' Calling add_emis_burn')
      call add_emis_burn(dt,dz8w,rho_phy,pi,ebb_min,                   &
@@ -789,7 +870,7 @@ contains
                         julday,gmt,xlat,xlong,                        &
                         fire_end_hr, peak_hr,curr_secs,               &
                         coef_bb_dc,fire_hist,hwp,hwp_day_avg,         &
-                        swdown,ebb_dcycle,ebu,num_e_bb_in,            &
+                        swdown,ebb_dcycle,EBB,ebu,num_e_bb_in,            & 
                         num_bb_pt,myrank,bb_pt_rank,bb_pt_local_cell_idx, &
                         fire_type,                                    &
                         qv, add_fire_moist_flux,                      &
@@ -805,6 +886,8 @@ contains
                         ids,ide, jds,jde, kds,kde,                    &
                         ims,ime, jms,jme, kms,kme,                    &
                         its,ite, jts,jte, kts,kte                     )
+
+
     endif
     if  (do_timing) call mpas_timer_stop('add_emiss_burn')
   endif ! if do_mpas_smoke
@@ -1143,6 +1226,12 @@ contains
        endif
     enddo
     ! Assign the coef to the emissions on the way out
+    ! JR: coef_bb_dc only applies to EBB2/3 forecast mode
+    if (.not. (ebb_dcycle == -1 .and. (EBB == 2 .or. EBB == 3))) then
+       coef_bb_dc(:,:) = 1.0_RKIND
+    endif
+    !JR ends
+
     do ii = 1, num_bb_pt
      ! Skip if we are on the wrong rank for this EGU
      if (myrank /= bb_pt_rank(ii)) cycle
@@ -1163,7 +1252,6 @@ contains
       call mpas_smoke_tactic_sna_driver( &
            ktau, dt, chem, num_chem,     &
            relhum, t_phy, dz8w, rho_phy, &
-!           nifa, nwfa,         &
            nifa, nwfa, hno3_bkgd,        &
            swdown, coszen,               &
            ids, ide, jds, jde, kds, kde, &
@@ -1232,7 +1320,7 @@ contains
 
  subroutine mpas_smoke_prep(                                                &
         do_mpas_smoke,                                                      &
-        ktau, nlcat,cp,ebb_dcycle,ebb_min,                                  &
+        ktau, nlcat,cp,ebb_dcycle,EBB,ebb_min,                              &!JR added EBB
         xland,xlat,xlong,ivgtyp,isltyp,landusef,                             &
         snowh,u10,v10,wind10m,t2m,dpt2m,wetness,hwp,hwp_day_avg,            &
         hwp_method, totprcp_prev24, swdown, hpbl2d, curr_secs,               & ! SRB: added for HWP calcs
@@ -1255,6 +1343,9 @@ contains
 
     integer,intent(in)     :: ktau, nlcat,ebb_dcycle,                       &
                               kfire, num_e_bb_in, index_e_bb_in_smoke_fine
+    !JR st
+    integer, intent(in)     :: EBB  
+    !JR ends  
     logical,intent(in)     :: do_mpas_smoke
     real(RKIND),intent(in) :: cp, ebb_min
     integer,intent(in), dimension(ims:ime, jms:jme) :: isltyp, ivgtyp
@@ -1290,6 +1381,7 @@ contains
     real(RKIND) :: precip_factor, wet_fact, precip_tot
     real(RKIND), dimension(ims:ime, jms:jme) ::  totprcp, ter ! SRB: placeholder for now
     real(RKIND), intent(out), dimension(ims:ime, jms:jme) ::  windgustpot, uspdavg2d
+  
 
     if ( do_mpas_smoke ) then
        if (ktau==1) then
@@ -1387,7 +1479,10 @@ contains
     if (do_mpas_smoke) then
       !RAR: change this to the fractional LU type; fire_type: 0- no fires, 1- Ag
       ! or urban fires, 2- prescribed fires in wooded area, 3- wildfires
-       if (ebb_dcycle==2) then
+       !JR st
+       !if (ebb_dcycle==2) then
+       if (ebb_dcycle == -1 .and. (EBB == 2 .or. EBB == 3)) then
+       !JR ends        
          do j=jts,jte
          do i=its,ite
 !           if (e_bb_in(i,1,j,index_e_bb_in_smoke_fine)<ebb_min) then
@@ -1472,7 +1567,10 @@ contains
          SELECT CASE (hwp_method)
          CASE(1)
            ! SRB: HWP calculation used in RRFSv1
-           if (ebb_dcycle .eq. 2) then
+           !JR st
+           !if (ebb_dcycle .eq. 2) then
+           if (ebb_dcycle == -1 .and. (EBB == 2 .or. EBB == 3)) then
+           !JR ends        
               precip_tot = totprcp(i,j)+totprcp_prev24(i,j)
            else
               precip_tot = totprcp(i,j)
@@ -1500,5 +1598,4 @@ contains
    
 
   end subroutine mpas_smoke_prep
-!> @}
   end module mpas_smoke_wrapper

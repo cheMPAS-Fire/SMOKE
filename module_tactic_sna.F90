@@ -153,13 +153,11 @@ CONTAINS
           DO i = Its , Ite
 
              IF ( Rho_phy(i,k,j)<=TINY_CONC .OR. T_phy(i,k,j)<=TINY_CONC ) CYCLE
-!             IF ( i==Its .AND. k==Kts .AND. j==Jts ) WRITE (*,*) 'Debug:TACTIC, ktau = ' , Ktau
         ! Initialize
         ! Now, this version only has primary species from 0 tstep
         ! Otherwise, SNA concentrations accumulated unrealistically from smoke_fine over tstep
         ! This will be resolved when we put inline emission module for biomass burning
              IF ( Ktau==1 ) Hno3_bkgd(i,k,j) = HNO3_BKGD_PPBV*1.0E-9_RKIND
-
         ! Anthropogenic (unspecified) PM: speciate every step, but only the
         ! mass added since the previous call (unspc_tmp), so SNA does not
         ! accumulate from the remaining bulk. At ktau==1 this is the whole field.
@@ -171,14 +169,6 @@ CONTAINS
                Chem(i,k,j,p_so4_a_fine) = max(0._RKIND,Chem(i,k,j,p_so4_a_fine)) + FRAC_UNSPC_SO4*unspc_bulk
                Chem(i,k,j,p_nh4_a_fine) = max(0._RKIND,Chem(i,k,j,p_nh4_a_fine)) + FRAC_UNSPC_NH4*unspc_bulk
                Unspc_tmp(i,k,j) = Chem(i,k,j,p_unspc_fine)
-             ENDIF
-
-             IF ( Ktau==1 .AND. p_smoke_fine>=1 .AND. p_smoke_fine<=Num_chem ) THEN
-               smoke_bulk = max(0._RKIND,Chem(i,k,j,p_smoke_fine))
-               Chem(i,k,j,p_smoke_fine) = FRAC_BB_SMOKE*smoke_bulk
-               Chem(i,k,j,p_no3_a_fine) = max(0._RKIND,Chem(i,k,j,p_no3_a_fine)) + FRAC_BB_NO3*smoke_bulk
-               Chem(i,k,j,p_so4_a_fine) = max(0._RKIND,Chem(i,k,j,p_so4_a_fine)) + FRAC_BB_SO4*smoke_bulk
-               Chem(i,k,j,p_nh4_a_fine) = max(0._RKIND,Chem(i,k,j,p_nh4_a_fine)) + FRAC_BB_NH4*smoke_bulk
              ENDIF
 
         ! Use the same simple diagnostic OH field as the SOA module.
@@ -202,7 +192,7 @@ CONTAINS
              Chem(i,k,j,p_nox) = max(0._RKIND,nox_old-nox_aged)
         ! hno3_bkgd is stored as mol mol-1. Convert the aged
         ! NO2-equivalent mass mixing ratio to a molar mixing ratio.
-             Hno3_bkgd(i,k,j) = Hno3_bkgd(i,k,j) + nox_aged*1.0E-9_RKIND*MW_AIR/MW_NO2
+             Hno3_bkgd(i,k,j) = Hno3_bkgd(i,k,j) + nox_aged*1.0E-6_RKIND
 
         ! SO2 + OH -> H2SO4, condensing directly onto fine SO4.
         ! Same diagnostic OH proxy as the NOx aging term above.
@@ -219,13 +209,13 @@ CONTAINS
                so2_aged = min(so2_old,so2_aging_frac*so2_old)
 
                Chem(i,k,j,p_so2) = max(0._RKIND,so2_old-so2_aged)
-               Chem(i,k,j,p_so4_a_fine) = max(0._RKIND,Chem(i,k,j,p_so4_a_fine)) + (MW_SO4/MW_SO2)*so2_aged
+               Chem(i,k,j,p_so4_a_fine) = max(0._RKIND,Chem(i,k,j,p_so4_a_fine)) + (MW_SO4/MW_AIR)*so2_aged*1.0E3_RKIND
              ENDIF
 
         ! NH3 is stored in ug kg-1. Convert it to numerical
         ! umol m-3 using the same convention as the working
         ! reference implementation.
-             nh3_m = max(0._RKIND,Chem(i,k,j,p_nh3))*Rho_phy(i,k,j)/MW_NH3
+             nh3_m = max(0._RKIND,Chem(i,k,j,p_nh3))*Rho_phy(i,k,j)*1.0E3_RKIND/MW_AIR
 
         ! Persistent HNO3 is stored as mol mol-1. Convert it to
         ! numerical umol m-3.
@@ -316,7 +306,7 @@ CONTAINS
              hno3_new = hno3_m + relax*(hno3_eq-hno3_m)
 
         ! Convert NH3 from umol m-3 to ug kg-1.
-             Chem(i,k,j,p_nh3) = MW_NH3/Rho_phy(i,k,j)*nh3_new
+             Chem(i,k,j,p_nh3) = nh3_new*MW_AIR/(Rho_phy(i,k,j)*1.0E3_RKIND)
 
         ! Convert persistent HNO3 from numerical umol m-3
         ! back to mol mol-1.
